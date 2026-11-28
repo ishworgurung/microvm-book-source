@@ -5,7 +5,7 @@ by Ishwor Gurung. Each directory holds the programs for one chapter.
 
 | Dir   | Chapter                  | What it is                                              | Needs `/dev/kvm` |
 |-------|--------------------------|---------------------------------------------------------|------------------|
-| `code/ch01` | Trap and emulate        | Two small C programs: `popf` and `cpuid_exit`           | no               |
+| `code/ch01` | Trap and emulate        | C programs: `popf`, `cpuid_exit`; `exit_cost`, `page_walk` | `measure` only   |
 | `code/ch02` | KVM from userspace      | A VM from `/dev/kvm`: real, protected and long mode     | to run           |
 | `code/ch03` | Booting Linux           | `rvmm`, a VMM that boots a Linux kernel                 | to run           |
 | `code/ch04` | virtio                  | virtio-blk and virtio-net on virtio-mmio                | to run           |
@@ -29,8 +29,9 @@ git clone git@github.com:ishworgurung/microvm-book-source.git
 cd microvm-book-source
 
 make -C code/ch01 run          # one chapter
+make -C code/ch01 measure      # exit_cost and page_walk; needs /dev/kvm
 make -C code/ch03 test         # unit tests, no /dev/kvm needed
-make                      # everything that needs no kernel
+make                           # everything that needs no kernel
 ```
 
 Every `Makefile` starts with a comment listing its targets. Chapter 4 builds

@@ -49,8 +49,7 @@ mod tests {
     #[test]
     fn match_the_assembled_sources() {
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/guest");
-        for (bin, code) in
-            [("hello16.bin", HELLO16), ("hello64.bin", HELLO64)]
+        for (bin, code) in [("hello16.bin", HELLO16), ("hello64.bin", HELLO64)]
         {
             let path = format!("{dir}/{bin}");
             let want = std::fs::read(&path).expect(&path);

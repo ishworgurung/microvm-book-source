@@ -1,2 +1,3 @@
-# Lines must fit the book's 6x9 page (about 66 characters).
-max_width = 66
+# Lines must fit a listing box on the book's 6x9 page. At the
+# listings' 5.5pt, 99 characters fit; the book's limit is 80.
+max_width = 80

@@ -6,13 +6,9 @@ use std::io::{self, Write};
 
 use ch02::x86::{STACK_TOP, set_long_mode, write_tables};
 use ch02::{COM1, LOAD_ADDR, MEM_SIZE, guest::HELLO64};
-use kvm_bindings::{
-    KVM_MAX_CPUID_ENTRIES, kvm_userspace_memory_region,
-};
+use kvm_bindings::{KVM_MAX_CPUID_ENTRIES, kvm_userspace_memory_region};
 use kvm_ioctls::{Kvm, VcpuExit};
-use vm_memory::{
-    Bytes, GuestAddress, GuestMemoryBackend, GuestMemoryMmap,
-};
+use vm_memory::{Bytes, GuestAddress, GuestMemoryBackend, GuestMemoryMmap};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -44,7 +40,7 @@ fn main() -> Result<()> {
     vcpu.set_cpuid2(&cpuid)?;
 
     // Registers use read-modify-write: fetch what KVM set up,
-    // change only our fields, write it back. set_long_mode
+    // change only the fields below, write it back. set_long_mode
     // fills in the GDT, segments, CR0/CR3/CR4 and EFER so the
     // vCPU starts already in 64-bit mode. rip is the first
     // instruction, rsp the stack top, and rflags bit 1 is
@@ -60,13 +56,25 @@ fn main() -> Result<()> {
 
     let mut out = io::stdout();
     loop {
-        // Same loop as before: the match arm on COM1 only fires
-        // for OUT to that port; anything unexpected is an error.
+        // The same run loop as in hello.rs. Ask KVM to enter the
+        // guest (a VM entry). The guest runs until it causes an
+        // exit that KVM cannot handle itself. run() then returns
+        // that exit. The ? passes any error from run() up to the
+        // caller.
         match vcpu.run()? {
+            // The guest wrote `data` to the COM1 serial port with
+            // OUT: print the bytes on this program's stdout. An
+            // OUT to any other port goes to the last arm.
             VcpuExit::IoOut(COM1, data) => out.write_all(data)?,
+            // The guest executed HLT to wait for an interrupt.
+            // This VMM never sends one, so HLT ends the run.
             VcpuExit::Hlt => break,
+            // Any other exit is one this VMM does not handle:
+            // stop, and return the exit's details as an error.
             other => return Err(format!("{other:?}").into()),
         }
+        // Loop round: the next run() resumes the guest at the
+        // instruction after the one that caused the exit.
     }
     let sregs = vcpu.get_sregs()?;
     println!(

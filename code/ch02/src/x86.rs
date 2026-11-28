@@ -25,8 +25,18 @@ const PRESENT: u64 = 1 << 0;
 const WRITABLE: u64 = 1 << 1;
 const HUGE: u64 = 1 << 7; // in a PD: a 2 MiB page
 
-/// Descriptor flags: access byte (low 8 bits) and the
-/// G, D/B, L and AVL bits (bits 12 to 15).
+/// Descriptor flags: the access byte in bits 0 to 7, and the
+/// G, D/B, L and AVL bits in bits 12 to 15. Bits 8 to 11 are
+/// 0 here: gdt_entry() puts 4 bits of the limit there.
+/// Each hex digit is 4 bits:
+/// - CODE64, 0xa09b: 0xa is 1010 in binary, so G = 1 (the
+///   limit counts 4 KiB pages), D/B = 0, L = 1 (64-bit code)
+///   and AVL = 0. The access byte 0x9b is 1001 1011: present,
+///   ring 0, a code or data segment, and type 0xb (code that
+///   may be run and read, already accessed).
+/// - DATA, 0xc093: 0xc is 1100, so G = 1, D/B = 1 and L = 0.
+///   The access byte 0x93 differs only in the type, 0x3 (data
+///   that may be read and written, already accessed).
 pub const CODE64: u16 = 0xa09b; // G, L; present, code, r/x
 pub const DATA: u16 = 0xc093; // G, D/B; present, data, r/w
 
@@ -34,25 +44,43 @@ pub const DATA: u16 = 0xc093; // G, D/B; present, data, r/w
 pub const CODE_SEL: u16 = 0x08;
 pub const DATA_SEL: u16 = 0x10;
 
-/// Pack one 8-byte GDT entry. The odd layout is history:
-/// base and limit were split when the 286 grew into the 386.
+/// Pack one 8-byte GDT entry from its flags, its 32-bit base
+/// and its 20-bit limit. The odd layout is history: the base
+/// and the limit were split into pieces when the 80286's
+/// entries grew into the 80386's.
 pub fn gdt_entry(flags: u16, base: u32, limit: u32) -> u64 {
     // Widen to u64 so the shifts below cannot overflow. Each
-    // line places one piece of the entry; the masks pick the
-    // bits that belong there (see the SDM, "Segment Descriptor").
+    // line places one piece of the entry: the mask (&) keeps
+    // the bits of that piece, and the shift (<<) moves them to
+    // their place in the entry. The layout is in Intel's
+    // Software Developer's Manual, "Segment Descriptors".
     let (b, l, f) = (base as u64, limit as u64, flags as u64);
+    // Base bits 31 to 24 go to entry bits 63 to 56.
     (b & 0xff00_0000) << 32
+        // The access byte goes to bits 47 to 40, and G, D/B,
+        // L and AVL go to bits 55 to 52.
         | (f & 0xf0ff) << 40
+        // Limit bits 19 to 16 go to entry bits 51 to 48.
         | (l & 0x000f_0000) << 32
+        // Base bits 23 to 0 go to entry bits 39 to 16.
         | (b & 0x00ff_ffff) << 16
+        // Limit bits 15 to 0 stay in entry bits 15 to 0.
         | (l & 0x0000_ffff)
 }
 
-/// The guest's GDT: a null entry, then code, then data.
+/// The guest's GDT: a null entry, then code, then data. Both
+/// segments start at base 0, with the largest limit, 0xfffff
+/// pages of 4 KiB, so each covers 4 GiB. Long mode ignores
+/// both values, but the entries must still be valid.
 pub fn gdt() -> [u64; 3] {
     [
+        // Entry 0, selector 0x00: the CPU requires a null entry
+        // in this position and never uses it.
         0,
+        // Entry 1, selector 0x08: the 64-bit code segment, for CS.
         gdt_entry(CODE64, 0, 0xfffff),
+        // Entry 2, selector 0x10: the data segment, for DS, ES,
+        // FS, GS and SS.
         gdt_entry(DATA, 0, 0xfffff),
     ]
 }
@@ -109,9 +137,13 @@ pub fn write_tables(
 /// Switch the vCPU's special registers to 64-bit long mode.
 pub fn set_long_mode(sregs: &mut kvm_sregs) {
     let table = gdt();
+    // GDTR: the GDT's address, and its size in bytes minus 1.
     sregs.gdt.base = GDT_ADDR;
     sregs.gdt.limit = (8 * table.len() - 1) as u16;
+    // CS gets entry 1, the 64-bit code segment: its selector
+    // and its hidden part, decoded from the entry.
     sregs.cs = segment(table[1], CODE_SEL);
+    // The other five segment registers get entry 2, data.
     let data = segment(table[2], DATA_SEL);
     sregs.ds = data;
     sregs.es = data;
@@ -120,11 +152,12 @@ pub fn set_long_mode(sregs: &mut kvm_sregs) {
     sregs.ss = data;
     // Long mode needs paging; CR3 points at the top table.
     // Order of the flags below doesn't matter: KVM applies
-    // them all at once when we call set_sregs.
+    // them all at once when the VMM calls set_sregs. Each |=
+    // sets its bits and keeps the register's other bits.
     sregs.cr3 = PML4_ADDR;
-    sregs.cr4 |= CR4_PAE;
-    sregs.cr0 |= CR0_PE | CR0_PG;
-    sregs.efer |= EFER_LME | EFER_LMA;
+    sregs.cr4 |= CR4_PAE; // 8-byte page-table entries
+    sregs.cr0 |= CR0_PE | CR0_PG; // protected mode, paging
+    sregs.efer |= EFER_LME | EFER_LMA; // long mode on, active
 }
 
 #[cfg(test)]
@@ -134,10 +167,7 @@ mod tests {
     #[test]
     fn code_segment_is_64_bit_ring_0() {
         let cs = segment(gdt()[1], CODE_SEL);
-        assert_eq!(
-            (cs.l, cs.db, cs.dpl, cs.present),
-            (1, 0, 0, 1)
-        );
+        assert_eq!((cs.l, cs.db, cs.dpl, cs.present), (1, 0, 0, 1));
         assert_eq!((cs.type_, cs.s, cs.g), (0xb, 1, 1));
         assert_eq!((cs.base, cs.limit), (0, 0xffff_ffff));
     }
@@ -145,10 +175,7 @@ mod tests {
     #[test]
     fn data_segment_is_writable() {
         let ds = segment(gdt()[2], DATA_SEL);
-        assert_eq!(
-            (ds.l, ds.db, ds.type_, ds.present),
-            (0, 1, 3, 1)
-        );
+        assert_eq!((ds.l, ds.db, ds.type_, ds.present), (0, 1, 3, 1));
     }
 
     #[test]
@@ -166,8 +193,7 @@ mod tests {
         )])
         .unwrap();
         write_tables(&mem).unwrap();
-        let read =
-            |a| mem.read_obj::<u64>(GuestAddress(a)).unwrap();
+        let read = |a| mem.read_obj::<u64>(GuestAddress(a)).unwrap();
         assert_eq!(read(PML4_ADDR), PDPT_ADDR | 3);
         assert_eq!(read(PDPT_ADDR), PD_ADDR | 3);
         assert_eq!(read(PD_ADDR), 0x83);
