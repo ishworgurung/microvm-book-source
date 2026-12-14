@@ -8,8 +8,11 @@
  * serialising instruction.
  *
  * The program:
- *   1. reads CPUID.1:ECX bit 5 (VMX) and bit 31 (hypervisor present);
- *   2. if a hypervisor is present, reads its vendor signature at leaf 0x40000000;
+ *   1. reads whether the CPU offers VT-x (Intel: CPUID.1:ECX bit 5) or
+ *      AMD-V (AMD: CPUID.0x80000001:ECX bit 2), and CPUID.1:ECX bit 31
+ *      (hypervisor present);
+ *   2. if a hypervisor is present, reads its vendor signature at leaf
+ *      0x40000000;
  *   3. times CPUID against LFENCE+RDTSC-only loops, in TSC ticks and ns.
  *
  * Build and run:  cc -O2 -o cpuid_exit cpuid_exit.c && ./cpuid_exit
@@ -54,10 +57,30 @@ static double bench(int use_cpuid)
 int main(void)
 {
 	unsigned a, b, c, d;
+	char vendor[13] = {0};
+
+	/* Leaf 0 names the CPU's maker: "GenuineIntel" or "AuthenticAMD". */
+	__cpuid(0, a, b, c, d);
+	memcpy(vendor + 0, &b, 4);
+	memcpy(vendor + 4, &d, 4);
+	memcpy(vendor + 8, &c, 4);
+	int amd = strcmp(vendor, "AuthenticAMD") == 0;
+
+	/* Leaf 1, ECX bit 31: set by a hypervisor for its guests. */
 	__cpuid(1, a, b, c, d);
-	int vmx = (c >> 5) & 1, hv = (c >> 31) & 1;
-	printf("VT-x (CPUID.1:ECX bit 5)       : %d (%s)\n", vmx,
-	       vmx ? "offered to this OS" : "not offered to this OS");
+	int hv = (c >> 31) & 1;
+	int virt;
+	if (amd) {
+		/* AMD reports AMD-V (SVM) in leaf 0x80000001, ECX bit 2. */
+		__cpuid(0x80000001, a, b, c, d);
+		virt = (c >> 2) & 1;
+	} else {
+		/* Intel reports VT-x (VMX) in leaf 1, ECX bit 5. */
+		virt = (c >> 5) & 1;
+	}
+	printf("%-31s: %d (%s)\n",
+	       amd ? "AMD-V (CPUID.0x80000001:ECX 2)" : "VT-x (CPUID.1:ECX bit 5)",
+	       virt, virt ? "offered to this OS" : "not offered to this OS");
 	printf("hypervisor (CPUID.1:ECX bit 31): %d (%s)\n", hv,
 	       hv ? "running under one" : "bare metal, or it hides");
 

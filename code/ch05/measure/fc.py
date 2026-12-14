@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """fc.py -- drive a real Firecracker through its REST API.
 
-Every demo boots the host's own kernel (guest/out/vmlinux) and the shared
-static /init (guest/init.c), steered by the kernel command line.
+Every demo boots the book's kernel (guest/out/vmlinux, a copy of
+code/kernel/vmlinux) and the shared static /init (guest/init.c),
+steered by the kernel command line.
 
   uv run fc.py boot       API-driven boot, timeline from outside, 5 runs; config-file boot
   uv run fc.py devices    virtio-block (ext4 image) + vsock + entropy, all virtio-mmio
@@ -16,7 +17,6 @@ static /init (guest/init.c), steered by the kernel command line.
 Nothing here needs root. /dev/kvm must be accessible.
 """
 
-import io
 import json
 import os
 import shutil
@@ -26,7 +26,6 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Any
 
 from vmlab import GUEST, VENDOR, Vmm, api, median, rss_kib, threads, wait_for_path
 
@@ -71,7 +70,17 @@ class Firecracker:
         self.sock = os.path.join(self.dir, "api.sock")
         self.log = os.path.join(self.dir, "fc.log")
         open(self.log, "w").close()  # Firecracker opens, it does not create
-        argv = [*wrap, FC, "--api-sock", self.sock, "--log-path", self.log, "--level", FC_LOG_LEVEL, *extra]
+        argv = [
+            *wrap,
+            FC,
+            "--api-sock",
+            self.sock,
+            "--log-path",
+            self.log,
+            "--level",
+            FC_LOG_LEVEL,
+            *extra,
+        ]
         self.vm = Vmm(argv, echo=echo)
         self.t_sock = None
         if "--no-api" not in extra:
@@ -84,11 +93,19 @@ class Firecracker:
     def patch(self, url, body):
         return api(self.sock, "PATCH", url, body)
 
-    def get(self, url) -> Any:
+    def get(self, url):
         return api(self.sock, "GET", url)[1]
 
     def configure(
-        self, labmode, labexit="reboot", vcpus=2, mem=256, extra_args="", base=ARGS, CUSTOM_INITRD=None, **mc
+        self,
+        labmode,
+        labexit="reboot",
+        vcpus=2,
+        mem=256,
+        extra_args="",
+        base=ARGS,
+        CUSTOM_INITRD=None,
+        **mc,
     ):
         self.put(
             "/boot-source",
@@ -168,13 +185,24 @@ def timeline(runs):
         ("done", "/init done"),
         ("exit", "Firecracker exited"),
     ]
-    print(f"  {'event':28s}" + "".join(f"{i + 1:>8d}" for i in range(len(runs))) + "  median")
+    print(
+        f"  {'event':28s}"
+        + "".join(f"{i + 1:>8d}" for i in range(len(runs)))
+        + "  median"
+    )
     for k, label in keys:
         xs = [x[k] * 1000 for x in runs]
-        print(f"  {label:28s}" + "".join(f"{x:8.1f}" for x in xs) + f"{median(xs):8.1f}")
-    for k, label in (("cfg", "(config API calls took)"), ("guest_init", "(guest clock at /init)")):
+        print(
+            f"  {label:28s}" + "".join(f"{x:8.1f}" for x in xs) + f"{median(xs):8.1f}"
+        )
+    for k, label in (
+        ("cfg", "(config API calls took)"),
+        ("guest_init", "(guest clock at /init)"),
+    ):
         xs = [x[k] * 1000 for x in runs]
-        print(f"  {label:28s}" + "".join(f"{x:8.1f}" for x in xs) + f"{median(xs):8.1f}")
+        print(
+            f"  {label:28s}" + "".join(f"{x:8.1f}" for x in xs) + f"{median(xs):8.1f}"
+        )
     print("  exit codes:", [x["rc"] for x in runs])
 
 
@@ -195,7 +223,16 @@ def demo_boot():
     m = summed_metrics(r["metrics"])
     print(
         "  metrics, vcpu:",
-        {k: m["vcpu"][k] for k in ("exit_io_in", "exit_io_out", "exit_mmio_read", "exit_mmio_write", "failures")},
+        {
+            k: m["vcpu"][k]
+            for k in (
+                "exit_io_in",
+                "exit_io_out",
+                "exit_mmio_read",
+                "exit_mmio_write",
+                "failures",
+            )
+        },
     )
     print(
         "  metrics, uart:",
@@ -203,7 +240,10 @@ def demo_boot():
         " i8042:",
         {k: m["i8042"][k] for k in ("read_count", "write_count", "reset_count")},
     )
-    print("  metrics, PUT requests:", {k: v for k, v in m["put_api_requests"].items() if v and k.endswith("_count")})
+    print(
+        "  metrics, PUT requests:",
+        {k: v for k, v in m["put_api_requests"].items() if v and k.endswith("_count")},
+    )
 
     # Nothing is built before InstanceStart, so a start without a kernel is
     # refused with a 400 and no VM exists.
@@ -236,7 +276,9 @@ def demo_boot():
         json.dump(cfg, f)
     ts = []
     for _ in range(5):
-        fc = Firecracker(f"cfg-{time.monotonic_ns()}", extra=("--no-api", "--config-file", path))
+        fc = Firecracker(
+            f"cfg-{time.monotonic_ns()}", extra=("--no-api", "--config-file", path)
+        )
         t_init = fc.vm.wait_line(r"^INIT-START")[0]
         fc.vm.wait()
         ts.append((t_init, fc.vm.now()))
@@ -280,7 +322,12 @@ def vsock_connect(uds, port, timeout=10):
 
 
 def debugfs_cat(image, path):
-    r = subprocess.run(["debugfs", "-R", f"cat {path}", image], check=False, capture_output=True, text=True)
+    r = subprocess.run(
+        ["debugfs", "-R", f"cat {path}", image],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
     return r.stdout.strip()
 
 
@@ -291,12 +338,23 @@ def demo_devices():
     shutil.copy(DISK, disk)  # the guest writes to it: never touch the pristine image
     uds = os.path.join(fc.dir, "vsock.sock")
     fc.configure("info,devices,blk,vsock", labexit="reboot")
-    fc.put("/drives/data", {"drive_id": "data", "path_on_host": disk, "is_root_device": False, "is_read_only": False})
+    fc.put(
+        "/drives/data",
+        {
+            "drive_id": "data",
+            "path_on_host": disk,
+            "is_root_device": False,
+            "is_read_only": False,
+        },
+    )
     fc.put("/vsock", {"guest_cid": 3, "uds_path": uds})
     fc.put("/entropy", {})
     print("  GET /vm/config (as Firecracker will build it):")
     vc = fc.get("/vm/config")
-    print("   ", json.dumps({k: vc[k] for k in ("drives", "vsock", "entropy") if k in vc})[:300])
+    print(
+        "   ",
+        json.dumps({k: vc[k] for k in ("drives", "vsock", "entropy") if k in vc})[:300],
+    )
     fc.start()
     fc.vm.wait_line(r"\(READY\)")
     for t, line in fc.vm.guest_lines():
@@ -309,7 +367,10 @@ def demo_devices():
         print(f"  host sent {msg!r}, guest answered {s.recv(256)!r}")
     s.close()
     fc.vm.wait()
-    print("  after exit, the guest's file on the host image:", repr(debugfs_cat(disk, "/from-guest.txt")))
+    print(
+        "  after exit, the guest's file on the host image:",
+        repr(debugfs_cat(disk, "/from-guest.txt")),
+    )
     # The device addresses Firecracker chose are on the guest command line it built.
     for _, line in fc.vm.lines:
         if "cmdline" in line:
@@ -327,11 +388,30 @@ def demo_net():
     # new user namespace, over a new network namespace that it owns: the tap and
     # the VM's whole network exist only there, the way the jailer's --netns does.
     hr("  a) unshare --user --map-root-user --net <python fc.py --net-inner>")
-    print(["unshare", "--user", "--map-root-user", "--net", sys.executable, os.path.abspath(__file__), NET_INNER])
+    print(
+        [
+            "unshare",
+            "--user",
+            "--map-root-user",
+            "--net",
+            sys.executable,
+            os.path.abspath(__file__),
+            NET_INNER,
+        ]
+    )
 
     r = subprocess.run(
-        ["unshare", "--user", "--map-root-user", "--net", sys.executable, os.path.abspath(__file__), NET_INNER],
-        text=True, check=False,
+        [
+            "unshare",
+            "--user",
+            "--map-root-user",
+            "--net",
+            sys.executable,
+            os.path.abspath(__file__),
+            NET_INNER,
+        ],
+        text=True,
+        check=False,
     )
     if r.returncode:
         print("  net demo failed, rc", r.returncode)
@@ -348,27 +428,49 @@ def net_inner():
 
     fc = Firecracker("net")
     fc.configure("net", labexit="reboot")
-    fc.put("/network-interfaces/eth0", {"iface_id": "eth0", "host_dev_name": "tap0", "guest_mac": "06:00:AC:10:00:02"})
+    fc.put(
+        "/network-interfaces/eth0",
+        {"iface_id": "eth0", "host_dev_name": "tap0", "guest_mac": "06:00:AC:10:00:02"},
+    )
     fc.start()
     t, line, _ = fc.vm.wait_line(r"\(READY\)")
     print(f"  [{t * 1000:7.1f} ms] guest: {line.strip()}")
     print(
         "  host side, in the namespace:",
         subprocess.run(
-            ["ip", "-br", "addr", "show", "tap0"], capture_output=True, text=True, check=True
+            ["ip", "-br", "addr", "show", "tap0"],
+            capture_output=True,
+            text=True,
+            check=True,
         ).stdout.strip(),
     )
     # Quick ping to the guest's tap0 address, then a TCP connection to the guest's 8080 echo server.
-    ping = subprocess.run(["ping", "-c", "3", "-i", "0.2", "172.16.0.2"], capture_output=True, text=True, check=True)
-    print("  host ping:", ping.stdout.strip().splitlines()[-1] if ping.stdout else ping.stderr.strip())
+    ping = subprocess.run(
+        ["ping", "-c", "3", "-i", "0.2", "172.16.0.2"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    print(
+        "  host ping:",
+        ping.stdout.strip().splitlines()[-1] if ping.stdout else ping.stderr.strip(),
+    )
 
     # Show the routing table
     route = subprocess.run(["ip", "route"], capture_output=True, text=True, check=True)
-    print("  host routing table:\n", route.stdout.strip() if route.stdout else route.stderr.strip())
+    print(
+        "  host routing table:\n",
+        route.stdout.strip() if route.stdout else route.stderr.strip(),
+    )
 
     # Show the network interfaces' addresses in the netns
-    addrs = subprocess.run(["ip", "addr", "show"], capture_output=True, text=True, check=True)
-    print("  host network interfaces:\n", addrs.stdout.strip() if addrs.stdout else addrs.stderr.strip())
+    addrs = subprocess.run(
+        ["ip", "addr", "show"], capture_output=True, text=True, check=True
+    )
+    print(
+        "  host network interfaces:\n",
+        addrs.stdout.strip() if addrs.stdout else addrs.stderr.strip(),
+    )
 
     for msg in (b"hello over virtio-net\n", b"quit\n"):
         c = socket.create_connection(("172.16.0.2", 8080), timeout=5)
@@ -376,7 +478,9 @@ def net_inner():
         print(f"  host -> 172.16.0.2:8080 {msg!r} -> {c.recv(512)!r}")
         c.close()
     fc.vm.wait()
-    print("  outside this namespace no tap0 exists; the host's real interfaces were never visible to the VM")
+    print(
+        "  outside this namespace no tap0 exists; the host's real interfaces were never visible to the VM"
+    )
 
 
 # ------------------------------------------------------------ snapshot -----
@@ -458,7 +562,10 @@ def demo_snapshot():
     a.patch("/vm", {"state": "Paused"})
     t_paused = a.vm.now()
     snap, mem = os.path.join(a.dir, "vm.snap"), os.path.join(a.dir, "vm.mem")
-    a.put("/snapshot/create", {"snapshot_type": "Full", "snapshot_path": snap, "mem_file_path": mem})
+    a.put(
+        "/snapshot/create",
+        {"snapshot_type": "Full", "snapshot_path": snap, "mem_file_path": mem},
+    )
     t_snap = a.vm.now()
     last = ticks(a.vm)[-1]
     print(
@@ -477,7 +584,10 @@ def demo_snapshot():
     a.patch("/vm", {"state": "Paused"})
     dsnap, dmem = os.path.join(a.dir, "diff.snap"), os.path.join(a.dir, "diff.mem")
     t0 = a.vm.now()
-    a.put("/snapshot/create", {"snapshot_type": "Diff", "snapshot_path": dsnap, "mem_file_path": dmem})
+    a.put(
+        "/snapshot/create",
+        {"snapshot_type": "Diff", "snapshot_path": dsnap, "mem_file_path": dmem},
+    )
     print(
         f"  diff snapshot after 5 more ticks: {(a.vm.now() - t0) * 1000:.1f} ms, vm.mem apparent"
         f" {os.path.getsize(dmem) >> 20} MiB, allocated {os.stat(dmem).st_blocks * 512 >> 10} KiB (sparse: dirty pages only)"
@@ -488,7 +598,15 @@ def demo_snapshot():
     lat = latencies(a_metrics)
     print(
         "  Firecracker's own latencies_us (source): "
-        + ", ".join(f"{k} {lat[k]}" for k in ("pause_vm", "full_create_snapshot", "diff_create_snapshot", "resume_vm"))
+        + ", ".join(
+            f"{k} {lat[k]}"
+            for k in (
+                "pause_vm",
+                "full_create_snapshot",
+                "diff_create_snapshot",
+                "resume_vm",
+            )
+        )
     )
 
     # Restore the *full* snapshot in a brand-new process. Loading needs an
@@ -498,7 +616,11 @@ def demo_snapshot():
     t0 = b.vm.now()
     b.put(
         "/snapshot/load",
-        {"snapshot_path": snap, "mem_backend": {"backend_type": "File", "backend_path": mem}, "resume_vm": True},
+        {
+            "snapshot_path": snap,
+            "mem_backend": {"backend_type": "File", "backend_path": mem},
+            "resume_vm": True,
+        },
     )
     t_loaded = b.vm.now()
     first = b.vm.wait_line(r"^tick ")
@@ -509,7 +631,9 @@ def demo_snapshot():
         f"  restore: /snapshot/load (resume_vm) returned in {(t_loaded - t0) * 1000:.1f} ms;"
         f" first tick {(first[0] - t0) * 1000:.1f} ms after the request (the guest finishes its 100 ms sleep)"
     )
-    print(f"  restored guest's first tick: {first[1]!r}  (source stopped after tick {last[1]})")
+    print(
+        f"  restored guest's first tick: {first[1]!r}  (source stopped after tick {last[1]})"
+    )
     print(
         f"  spawn to a running guest, one clock: cold boot reaches /init at {t_init * 1000:.1f} ms;"
         f" restore is running at {t_loaded * 1000:.1f} ms"
@@ -520,21 +644,31 @@ def demo_snapshot():
         f"  RSS: source {src_rss >> 10} MiB at snapshot; restored {rss_kib(b.vm.proc.pid) >> 10} MiB after 1 s"
         " (guest memory is mmap'd from vm.mem and faulted in on touch)"
     )
-    print(f"  restored process page faults after 1 s: {minflt} minor, {majflt} major (vm.mem is in the page cache)")
+    print(
+        f"  restored process page faults after 1 s: {minflt} minor, {majflt} major (vm.mem is in the page cache)"
+    )
     b.put("/actions", {"action_type": "FlushMetrics"})
     b.vm.kill()
     lat = latencies(b_metrics)
-    print("  Firecracker's own latencies_us (restore): " + ", ".join(f"{k} {v}" for k, v in lat.items() if v))
+    print(
+        "  Firecracker's own latencies_us (restore): "
+        + ", ".join(f"{k} {v}" for k, v in lat.items() if v)
+    )
 
     # One snapshot, two machines: both resume as the same guest.
     clones = [Firecracker(f"snap-clone{i}") for i in (1, 2)]
     for c in clones:
         c.put(
             "/snapshot/load",
-            {"snapshot_path": snap, "mem_backend": {"backend_type": "File", "backend_path": mem}, "resume_vm": True},
+            {
+                "snapshot_path": snap,
+                "mem_backend": {"backend_type": "File", "backend_path": mem},
+                "resume_vm": True,
+            },
         )
     print(
-        "  two clones from one snapshot, first ticks: " + ", ".join(repr(c.vm.wait_line(r"^tick ")[1]) for c in clones)
+        "  two clones from one snapshot, first ticks: "
+        + ", ".join(repr(c.vm.wait_line(r"^tick ")[1]) for c in clones)
     )
     for c in clones:
         c.vm.kill()
@@ -543,7 +677,10 @@ def demo_snapshot():
     editor = os.path.join(REL, f"snapshot-editor-{FC_VER}-x86_64")
     merged = os.path.join(a.dir, "merged.mem")
     shutil.copy(mem, merged)
-    subprocess.run([editor, "edit-memory", "rebase", "--memory-path", merged, "--diff-path", dmem], check=True)
+    subprocess.run(
+        [editor, "edit-memory", "rebase", "--memory-path", merged, "--diff-path", dmem],
+        check=True,
+    )
     runs = data_runs(dmem)
     pages = sum(n for _, n in runs) // 4096
     print(
@@ -559,7 +696,11 @@ def demo_snapshot():
     c = Firecracker("snap-diff")
     c.put(
         "/snapshot/load",
-        {"snapshot_path": dsnap, "mem_backend": {"backend_type": "File", "backend_path": merged}, "resume_vm": True},
+        {
+            "snapshot_path": dsnap,
+            "mem_backend": {"backend_type": "File", "backend_path": merged},
+            "resume_vm": True,
+        },
     )
     print(
         f"  diff restored on top of the full image (snapshot-editor rebase): first tick {c.vm.wait_line(r'^tick ')[1]!r}"
@@ -579,14 +720,20 @@ def demo_hotplug():
     # pages can be migrated away and the blocks unplugged later. labfill=384
     # tells /init to write and free 384 MiB once the plugged memory appears.
     fc.configure(
-        "hotplug", labexit="reboot", mem=boot, extra_args="memhp_default_state=online_movable labticks=80 labfill=384"
+        "hotplug",
+        labexit="reboot",
+        mem=boot,
+        extra_args="memhp_default_state=online_movable labticks=80 labfill=384",
     )
     # Before boot: create the virtio-mem device. total_size_mib is the most that
     # can ever be plugged (address space reserved above boot RAM), slot_size_mib
     # the unit Firecracker hands to KVM, block_size_mib the unit the guest
     # driver plugs and unplugs. Nothing is plugged yet: the guest sees a
     # virtio-mem device, not the memory.
-    fc.put("/hotplug/memory", {"total_size_mib": 1024, "slot_size_mib": 128, "block_size_mib": 2})
+    fc.put(
+        "/hotplug/memory",
+        {"total_size_mib": 1024, "slot_size_mib": 128, "block_size_mib": 2},
+    )
     fc.start()
     pid = fc.vm.proc.pid
 
@@ -611,7 +758,9 @@ def demo_hotplug():
             f" {rss_kib(pid) >> 10:>5d} MiB"
         )
 
-    print(f"  {'step':44s} {'plugged':>9s} {'VM total':>10s} {'MemTotal':>11s} {'device took':>12s} {'FC RSS':>9s}")
+    print(
+        f"  {'step':44s} {'plugged':>9s} {'VM total':>10s} {'MemTotal':>11s} {'device took':>12s} {'FC RSS':>9s}"
+    )
     mem = guest_mem(0)
     row(f"boot: {boot} MiB of fixed RAM", 0, mem)
 
@@ -661,7 +810,15 @@ def demo_seccomp():
     # seccompiler and embeds the result. Compile it here and look for the bytes.
     default_bpf = os.path.join(WORK, "default.bpf")
     subprocess.run(
-        [SECCOMPILER, "--input-file", FILTER_JSON, "--target-arch", "x86_64", "--output-file", default_bpf],
+        [
+            SECCOMPILER,
+            "--input-file",
+            FILTER_JSON,
+            "--target-arch",
+            "x86_64",
+            "--output-file",
+            default_bpf,
+        ],
         check=True,
         capture_output=True,
     )
@@ -670,7 +827,11 @@ def demo_seccomp():
     at = binary.find(blob)
     print(
         f"  the JSON compiled with seccompiler-bin: {len(blob)} bytes, found in the firecracker binary"
-        + (f" at offset {at:#x} (the embedded default filter)" if at >= 0 else ": NOT found")
+        + (
+            f" at offset {at:#x} (the embedded default filter)"
+            if at >= 0
+            else ": NOT found"
+        )
     )
     fc = Firecracker("seccomp")
     fc.configure("counter", labexit="reboot")
@@ -693,12 +854,22 @@ def demo_seccomp():
     with open(src, "w") as f:
         json.dump(bad, f)
     subprocess.run(
-        [SECCOMPILER, "--input-file", src, "--target-arch", "x86_64", "--output-file", bpf],
+        [
+            SECCOMPILER,
+            "--input-file",
+            src,
+            "--target-arch",
+            "x86_64",
+            "--output-file",
+            bpf,
+        ],
         check=True,
         text=True,
         capture_output=True,
     )
-    print(f"\n  custom filter: api thread without accept4 ({removed} rule removed), compiled with seccompiler-bin")
+    print(
+        f"\n  custom filter: api thread without accept4 ({removed} rule removed), compiled with seccompiler-bin"
+    )
     fc = Firecracker("seccomp-bad", extra=("--seccomp-filter", bpf))
     try:
         api(fc.sock, "GET", "/version", timeout=3)
@@ -730,18 +901,24 @@ def open_files(pid):
     for t in sorted(seen):
         print(f"    {seen[t]:3d} {t}")
     print("  threads:", " ".join(n for _, n, _, _ in threads(pid)))
-    ps = subprocess.run(["ps", "-eo", "comm"], capture_output=True, text=True, check=False).stdout
-    print("  qemu processes:", sum(1 for l in ps.splitlines() if "qemu" in l))
 
 
 def demo_kbdprobe():
     hr("2b. Where the slow stop goes: initcall_debug, no i8042 options")
     fc = Firecracker(f"kbd-{time.monotonic_ns()}")
-    fc.configure("info", base=f"{BASE_ARGS} initcall_debug")
+    # loglevel=8: the keyboard driver's messages are below the
+    # kernel's default console level.
+    fc.configure("info", base=f"{BASE_ARGS} initcall_debug loglevel=8")
     fc.start()
     fc.vm.wait(timeout=30)
     for t, line in fc.vm.guest_lines():
-        if "INIT-DONE" in line or "serio" in line or "reboot:" in line or "AT Raw" in line or "atkbd" in line:
+        if (
+            "INIT-DONE" in line
+            or "serio" in line
+            or "reboot:" in line
+            or "AT Raw" in line
+            or "atkbd" in line
+        ):
             print(f"  [{t * 1000:7.1f} ms] {line[:110]}")
 
 
@@ -751,7 +928,7 @@ def demo_kbdprobe():
 def demo_jailer():
     hr("9. The jailer, run as an unprivileged user")
     print("  jailer --help (first lines of the required arguments):")
-    r = subprocess.run([JAILER, "--help"], check=False, capture_output=True, text=True)
+    r = subprocess.run([JAILER, "--help"], capture_output=True, text=True, check=False)
     for l in r.stdout.splitlines():
         if l.strip().startswith(
             (
@@ -772,7 +949,9 @@ def demo_jailer():
     # steps it really takes: a mount namespace, pivot_root, unmount the old root.
     with open(JAILER, "rb") as f:
         binary = f.read()
-    print("  error messages inside the jailer binary, in the order of the steps they guard:")
+    print(
+        "  error messages inside the jailer binary, in the order of the steps they guard:"
+    )
     for s in (
         "Failed to unshare into new mount namespace",
         "Failed to pivot root",
@@ -801,14 +980,30 @@ def demo_jailer():
     ]
     print(f"\n  unprivileged user {os.getuid()} runs: {' '.join(argv)}")
 
-    r = subprocess.run(argv, check=False, capture_output=True, text=True)
-    print(f"\n  as uid {os.getuid()}: rc={r.returncode}: {(r.stderr or r.stdout).strip()[:300]}")
-    r = subprocess.run(
-        ["unshare", "--user", "--map-root-user", "--mount", *argv[:5], "--uid", "0", "--gid", "0", *argv[9:]],
-        capture_output=True,
-        text=True, check=False,
+    r = subprocess.run(argv, capture_output=True, text=True, check=False)
+    print(
+        f"\n  as uid {os.getuid()}: rc={r.returncode}: {(r.stderr or r.stdout).strip()[:300]}"
     )
-    print(f"  as root inside a user namespace: rc={r.returncode}: {(r.stderr or r.stdout).strip()[:300]}")
+    r = subprocess.run(
+        [
+            "unshare",
+            "--user",
+            "--map-root-user",
+            "--mount",
+            *argv[:5],
+            "--uid",
+            "0",
+            "--gid",
+            "0",
+            *argv[9:],
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    print(
+        f"  as root inside a user namespace: rc={r.returncode}: {(r.stderr or r.stdout).strip()[:300]}"
+    )
     print("  jail directory left behind:")
     for dp, dn, fn in os.walk(base):
         for x in sorted(dn + fn):
@@ -829,31 +1024,56 @@ def userns_limits():
     # 1. Claim another uid inside. uid_map says "other inside = me outside",
     #    so the file is stored, and every permission is checked, as me.
     r = subprocess.run(
-        ["unshare", "--user", f"--map-user={other}", f"--map-group={other}", "sh", "-c",
-         f'echo "uid=$(id -u) gid=$(id -g)"; touch {f}; stat -c "%u:%g" {f}'],
-        capture_output=True, text=True, check=True,
+        [
+            "unshare",
+            "--user",
+            f"--map-user={other}",
+            f"--map-group={other}",
+            "sh",
+            "-c",
+            f'echo "uid=$(id -u) gid=$(id -g)"; touch {f}; stat -c "%u:%g" {f}',
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
     )
     inside_id, inside_owner = r.stdout.split()[0:2], r.stdout.split()[2]
     st = os.stat(f)
-    print(f"    mapped as {other} inside: {' '.join(inside_id)}; a new file is {inside_owner} inside,"
-          f" {st.st_uid}:{st.st_gid} on the host")
+    print(
+        f"    mapped as {other} inside: {' '.join(inside_id)}; a new file is {inside_owner} inside,"
+        f" {st.st_uid}:{st.st_gid} on the host"
+    )
     # 2. Map a host uid that is not ours. Without CAP_SETUID in the parent
     #    namespace, the kernel accepts only a one-line map onto our own uid.
     r = subprocess.run(
         ["unshare", "--user", "sh", "-c", f'echo "0 {other} 1" > /proc/self/uid_map'],
-        check=False, capture_output=True, text=True,
+        capture_output=True,
+        text=True,
+        check=False,
     )
-    print(f"    write '0 {other} 1' to uid_map (host uid {other} as root inside): "
-          f"{r.stderr.strip().split(': ')[-1] if r.returncode else 'accepted'}")
+    print(
+        f"    write '0 {other} 1' to uid_map (host uid {other} as root inside): "
+        f"{r.stderr.strip().split(': ')[-1] if r.returncode else 'accepted'}"
+    )
     # 3. Host uids that are not mapped show as the overflow uid, with "other"
     #    permissions, even to "root" inside.
     r = subprocess.run(
-        ["unshare", "--user", "--map-root-user", "sh", "-c",
-         "stat -c '%n %u:%g %A' /etc/shadow /root; cat /proc/sys/kernel/overflowuid"],
-        capture_output=True, text=True, check=True,
+        [
+            "unshare",
+            "--user",
+            "--map-root-user",
+            "sh",
+            "-c",
+            "stat -c '%n %u:%g %A' /etc/shadow /root; cat /proc/sys/kernel/overflowuid",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
     )
     *files, overflow = r.stdout.split("\n")[:3]
-    print(f"    as 'root' with --map-root-user: {'; '.join(files)} (overflow uid {overflow.strip()})")
+    print(
+        f"    as 'root' with --map-root-user: {'; '.join(files)} (overflow uid {overflow.strip()})"
+    )
 
 
 def descendants(pid):
@@ -889,7 +1109,10 @@ def jail_inner(how, jail):
     libc = ctypes.CDLL(None, use_errno=True)
 
     def mount(src, dst):
-        print(f".........................................  mount --bind {src} {dst}", flush=True)
+        print(
+            f".........................................  mount --bind {src} {dst}",
+            flush=True,
+        )
         if libc.mount(src.encode(), dst.encode(), None, MS_BIND, None):
             raise OSError(ctypes.get_errno(), f"mount --bind {src} {dst}")
 
@@ -897,7 +1120,10 @@ def jail_inner(how, jail):
         # pivot_root needs the new root to be a mount point: bind the jail
         # onto itself first, then put /dev/kvm inside that mount.
         mount(jail, jail)
-        print(f".........................................  mount --bind {jail} {jail}", flush=True)
+        print(
+            f".........................................  mount --bind {jail} {jail}",
+            flush=True,
+        )
         mount("/dev/kvm", os.path.join(jail, "dev", "kvm"))
         print(
             f".........................................  mount --bind /dev/kvm {os.path.join(jail, 'dev', 'kvm')}",
@@ -921,7 +1147,17 @@ def jail_inner(how, jail):
         os.chdir("/")
     with open("/vm.json") as f:
         print(f.readlines(), flush=True)
-    os.execv("/firecracker", ["/firecracker", "--no-api", "--config-file", "/vm.json", "--log-path", "/dev/null"])
+    os.execv(
+        "/firecracker",
+        [
+            "/firecracker",
+            "--no-api",
+            "--config-file",
+            "/vm.json",
+            "--log-path",
+            "/dev/null",
+        ],
+    )
 
 
 def jail_by_hand():
@@ -933,15 +1169,23 @@ def jail_by_hand():
     what each leaves mounted."""
     for how in ("chroot", "pivot_root"):
         one_hand_jail(how)
-    print("  still missing versus the real jailer: setuid to a dedicated uid, cgroups, rlimits, and a /dev/net/tun")
+    print(
+        "  still missing versus the real jailer: setuid to a dedicated uid, cgroups, rlimits, and a /dev/net/tun"
+    )
 
 
 def one_hand_jail(how):
-    print(f"\n  By hand, with {how}: unshare --user --map-root-user --mount --pid --net, bind /dev/kvm, {how}")
+    print(
+        f"\n  By hand, with {how}: unshare --user --map-root-user --mount --pid --net, bind /dev/kvm, {how}"
+    )
     jail = os.path.join(WORK, f"handjail-{how}")
     os.makedirs(os.path.join(jail, "dev"))
     open(os.path.join(jail, "dev", "kvm"), "w").close()
-    for src, dst in ((FC, "firecracker"), (KERNEL, "vmlinux"), (INITRD, "initramfs.cpio")):
+    for src, dst in (
+        (FC, "firecracker"),
+        (KERNEL, "vmlinux"),
+        (INITRD, "initramfs.cpio"),
+    ):
         shutil.copy(src, os.path.join(jail, dst))
     with open(os.path.join(jail, "vm.json"), "w") as f:
         jailer_conf = {
@@ -976,20 +1220,31 @@ def one_hand_jail(how):
     # time.sleep(2)
 
     vm.wait_line(r"^tick 5 ")
-    fcpid = next(p for p in descendants(vm.proc.pid) if Path(f"/proc/{p}/comm").read_text().strip() == "firecracker")
+    fcpid = next(
+        p
+        for p in descendants(vm.proc.pid)
+        if Path(f"/proc/{p}/comm").read_text().strip() == "firecracker"
+    )
     root = sorted(os.listdir(f"/proc/{fcpid}/root"))
     print(f"  firecracker pid {fcpid} (host view); its / contains only: {root}")
     with open(f"/proc/{fcpid}/status") as f:
         st = dict(l.rstrip("\n").split(":\t", 1) for l in f if ":\t" in l)
-    print(f"  host uid {st['Uid'].split()[0]}, NSpid {st['NSpid']} (host pid, then pid inside its namespace)")
+    print(
+        f"  host uid {st['Uid'].split()[0]}, NSpid {st['NSpid']} (host pid, then pid inside its namespace)"
+    )
     for ns in ("mnt", "pid", "net", "user"):
-        mine, its = os.readlink(f"/proc/self/ns/{ns}"), os.readlink(f"/proc/{fcpid}/ns/{ns}")
+        mine, its = (
+            os.readlink(f"/proc/self/ns/{ns}"),
+            os.readlink(f"/proc/{fcpid}/ns/{ns}"),
+        )
         print(f"    ns/{ns:5s} {'separate' if mine != its else 'SHARED'}  ({its})")
     # /proc/PID/mountinfo lists only the mounts reachable from PID's own root,
     # so the chrooted VMM cannot show what lies outside its jail. The unshare
     # parent shares its mount namespace but was not chrooted: its mountinfo
     # lists everything the namespace still holds.
-    assert os.readlink(f"/proc/{vm.proc.pid}/ns/mnt") == os.readlink(f"/proc/{fcpid}/ns/mnt")
+    assert os.readlink(f"/proc/{vm.proc.pid}/ns/mnt") == os.readlink(
+        f"/proc/{fcpid}/ns/mnt"
+    )
     with open(f"/proc/{fcpid}/mountinfo") as f:
         visible = len(f.readlines())
 
@@ -1003,15 +1258,17 @@ def one_hand_jail(how):
     with open(f"/proc/{vm.proc.pid}/mountinfo") as f:
         held = [fs(l) for l in f]
 
-    [print(h, flush=True) for h in held]
-    print("  host root filesystem:", host_root, flush=True)
     print(
         f"  mounts the VMM can see from its root: {visible}; mounts its namespace still holds: {len(held)};"
         f" the host's root filesystem ({host_root[0]}) among them: {'yes' if host_root in held else 'no'}"
     )
     vm.wait(timeout=10)
     done = [l for _, l in vm.lines if "INIT-DONE" in l]
-    print("  guest ran to completion:", "yes, INIT-DONE seen, rc", vm.proc.returncode if done else "NO")
+    print(
+        "  guest ran to completion:",
+        "yes, INIT-DONE seen, rc",
+        vm.proc.returncode if done else "NO",
+    )
 
 
 DEMOS = {
@@ -1025,8 +1282,9 @@ DEMOS = {
 
 
 def main():
-    assert isinstance(sys.stdout, io.TextIOWrapper)
-    sys.stdout.reconfigure(line_buffering=True)  # interleave correctly with the namespace child
+    sys.stdout.reconfigure(
+        line_buffering=True
+    )  # interleave correctly with the namespace child
     if len(sys.argv) > 1 and sys.argv[1] == NET_INNER:
         net_inner()
         return
@@ -1038,7 +1296,9 @@ def main():
             sys.exit(f"missing {p}: run `make` first")
     which = sys.argv[1:] or ["all"]
     names = list(DEMOS) if which == ["all"] else which
-    print(f"Firecracker {FC_VER}, kernel {os.uname().release}, work dir $WORK={WORK}")
+    print(
+        f"Firecracker {FC_VER}, host kernel {os.uname().release}, work dir $WORK={WORK}"
+    )
     try:
         for n in names:
             DEMOS[n]()

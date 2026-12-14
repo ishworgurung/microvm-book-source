@@ -1,2 +1,5 @@
 /target/
 /guest/out/
+/guest/busybox-*
+/bzimage-vmm/target/
+/rdtsc/rdtsc

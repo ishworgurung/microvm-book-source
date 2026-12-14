@@ -2,13 +2,20 @@
 //!
 //! Usage: rvmm --kernel vmlinux [--initrd initramfs.cpio]
 //!             [--mem MiB] [--cmdline-extra "..."]
-//!             [--absent-fill 0xNN]
+//!             [--absent-fill 0xNN] [--port-counts]
+//!
+//! --kernel takes a `vmlinux`: the uncompressed kernel, an ELF
+//! file, built with CONFIG_PVH=y. rvmm cannot boot the
+//! compressed bzImage that a distribution installs as
+//! /boot/vmlinuz, because a bzImage is not an ELF file.
 //!
 //! The VM gets the interrupt controllers and the timer inside
 //! KVM, and two devices emulated here: a 16550A serial port at
 //! I/O port 0x3f8 (the console) and an i8042 keyboard
 //! controller at 0x60 and 0x64, used only for its reset line.
 //! Every other I/O port reads as the --absent-fill byte.
+//! --port-counts adds a report line with the reads and writes
+//! of every port that the guest accessed, busiest first.
 
 mod boot;
 mod layout;
@@ -96,6 +103,7 @@ struct Args {
     mem_mib: u64,
     cmdline_extra: String,
     absent_fill: u8,
+    port_counts: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -105,6 +113,7 @@ fn parse_args() -> Result<Args, String> {
         mem_mib: 256,
         cmdline_extra: String::new(),
         absent_fill: 0x00,
+        port_counts: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(k) = it.next() {
@@ -123,11 +132,14 @@ fn parse_args() -> Result<Args, String> {
                 a.absent_fill = u8::from_str_radix(hex, 16)
                     .map_err(ctx("--absent-fill"))?;
             }
+            "--port-counts" => a.port_counts = true,
             _ => return Err(format!("unknown argument {k}")),
         }
     }
     if a.kernel.is_empty() {
-        return Err("--kernel PATH is required".into());
+        return Err(
+            "--kernel PATH to a vmlinux is required".into()
+        );
     }
     Ok(a)
 }
@@ -248,8 +260,15 @@ fn run(args: Args) -> Result<(), String> {
     for (slot, r) in mem.iter().enumerate() {
         let host = mem.get_host_address(r.start_addr()).unwrap();
         let (start, len) = (r.start_addr().raw_value(), r.len());
+        // Name the job of each slot: the RAM that starts at guest-physical
+        // address 0 ends at the MMIO hole, and the rest starts at 4 GiB.
+        let role = if start < layout::MMIO_HOLE_START {
+            "low RAM, below the MMIO hole"
+        } else {
+            "high RAM, from 4 GiB"
+        };
         eprintln!(
-            "[rvmm] slot {slot}: guest {start:#011x}..{:#011x} \
+            "[rvmm] slot {slot} ({role}): guest {start:#011x}..{:#011x} \
              -> host {:#x}..{:#x} ({} MiB)",
             start + len,
             host as u64,
@@ -306,15 +325,32 @@ fn run(args: Args) -> Result<(), String> {
         args.absent_fill,
         busy.join(" ")
     );
+    if args.port_counts {
+        // Busiest first: the port that a waiting driver polls
+        // has thousands of accesses.
+        let mut ports: Vec<_> = stats.ports.iter().collect();
+        ports.sort_by_key(|(_, (r, w))| std::cmp::Reverse(r + w));
+        let ports: Vec<String> = ports
+            .iter()
+            .take(8)
+            .map(|(p, (r, w))| format!("{p:#x}:{r}/{w}"))
+            .collect();
+        eprintln!(
+            "[rvmm] port accesses (reads/writes): {}",
+            ports.join(" ")
+        );
+    }
     eprintln!("[rvmm] console bytes: {}", con.bytes);
     Ok(())
 }
 
-/// Exit counts by kind, and accesses to ports with no device.
+/// Exit counts by kind, accesses to ports with no device, and
+/// the reads and writes of every port (for --port-counts).
 #[derive(Default)]
 struct Stats {
     exits: BTreeMap<&'static str, u64>,
     absent: BTreeMap<u16, u64>,
+    ports: BTreeMap<u16, (u64, u64)>,
 }
 
 /// Run the vCPU until the guest resets or the CPU shuts down.
@@ -328,16 +364,21 @@ fn run_loop(
     st: &mut Stats,
 ) -> Result<&'static str, String> {
     loop {
+        // Run the guest until its next VM exit.
         match vcpu.run().map_err(ctx("KVM_RUN"))? {
+            // The guest wrote to an I/O port.
             VcpuExit::IoOut(port, data) => {
                 *st.exits.entry("io_out").or_default() += 1;
+                st.ports.entry(port).or_default().1 += 1;
                 match port {
+                    // Serial port: offset = port - 0x3f8.
                     COM1..=0x3ff => {
                         let off = (port - COM1) as u8;
                         let mut u = uart.lock().unwrap();
                         u.write(off, data[0])
                             .map_err(|e| format!("{e:?}"))?;
                     }
+                    // i8042: offset = port - 0x60.
                     I8042_DATA | I8042_CMD => {
                         let off = (port - I8042_DATA) as u8;
                         let _ = i8042.write(off, data[0]);
@@ -346,13 +387,17 @@ fn run_loop(
                     _ => *st.absent.entry(port).or_default() += 1,
                 }
             }
+            // The guest read from an I/O port.
             VcpuExit::IoIn(port, data) => {
                 *st.exits.entry("io_in").or_default() += 1;
+                st.ports.entry(port).or_default().0 += 1;
                 match port {
+                    // Serial port: offset = port - 0x3f8.
                     COM1..=0x3ff => {
                         let off = (port - COM1) as u8;
                         data[0] = uart.lock().unwrap().read(off);
                     }
+                    // i8042: offset = port - 0x60.
                     I8042_DATA | I8042_CMD => {
                         let off = (port - I8042_DATA) as u8;
                         data[0] = i8042.read(off);
@@ -378,12 +423,14 @@ fn run_loop(
             VcpuExit::Hlt => {
                 return Ok("HLT without an irqchip?")
             }
+            // The guest's CPU triple-faulted.
             VcpuExit::Shutdown => return Ok("triple fault"),
             other => {
                 *st.exits.entry("other").or_default() += 1;
                 eprintln!("[rvmm] unexpected exit {other:?}");
             }
         }
+        // The i8042 got 0xfe, so the guest has rebooted.
         if reset.read().is_ok() {
             return Ok("guest reset via i8042 (reboot=k)");
         }

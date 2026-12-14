@@ -6,18 +6,21 @@
 #
 # Needs /dev/kvm, curl, and the Firecracker release that
 # `make fetch` downloads. KERNEL is a vmlinux or, since
-# Firecracker v1.17.0, a bzImage. INITRD is optional. The
-# guest must keep running (a shell, say): one that reboots
-# ends Firecracker before the snapshot. Every
-# request is one curl call on the API's Unix socket; chapter 5
-# explains each one. FC_RESTORE, if set, is a second Firecracker
-# binary for the restore, to try a snapshot across releases.
+# Firecracker v1.17.0, a bzImage. INITRD is the guest's root
+# file system: without one, the kernel cannot mount a root and
+# panics. Its /init must keep running (a shell, or chapter 5's
+# /init with labexit=hang): a guest that reboots ends
+# Firecracker before the snapshot. EXTRA_ARGS, if set, is added
+# to the kernel command line. FC_RESTORE, if set, is a second
+# Firecracker binary for the restore, to try a snapshot across
+# releases. Every request is one curl call on the API's Unix
+# socket; chapter 5 explains each one.
 set -euo pipefail
 
 FC=${FC:-vendor/release-v1.18.0-x86_64/firecracker-v1.18.0-x86_64}
 FC_RESTORE=${FC_RESTORE:-$FC}
 KERNEL=${KERNEL:?set KERNEL to a vmlinux or bzImage file}
-INITRD=${INITRD:-}
+INITRD=${INITRD:?set INITRD to an initramfs whose /init keeps running}
 WORK=$(mktemp -d)
 pids=()
 trap 'kill "${pids[@]}" 2>/dev/null; rm -rf "$WORK"' EXIT
@@ -39,9 +42,11 @@ start() {
 	while [ ! -S "$WORK/$1.sock" ]; do sleep 0.01; done
 }
 
-initrd=${INITRD:+\"initrd_path\": \"$INITRD\",}
+# INITRD is required above, so the boot source always names it.
+initrd="\"initrd_path\": \"$INITRD\","
 args="console=ttyS0 reboot=k panic=-1"
 args="$args i8042.noaux i8042.nomux i8042.dumbkbd"
+args="$args ${EXTRA_ARGS:-}"
 
 # 1. Boot: describe the machine, then start it.
 start a

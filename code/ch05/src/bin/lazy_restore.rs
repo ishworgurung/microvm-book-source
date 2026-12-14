@@ -23,25 +23,32 @@ use std::time::Instant;
 
 const PAGE: usize = 4096;
 
+// Knuth's multiplicative hash constant, close to 2^32 divided
+// by the golden ratio. It is odd, so multiplying by it modulo
+// a power of two visits every page exactly once.
+const KNUTH: usize = 2_654_435_761;
+
 // Minor page faults of this process so far.
 fn minor_faults() -> i64 {
+    // SAFETY: rusage is plain integers, for which all zero
+    // bytes are a valid value.
     let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
-    unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut ru) };
+    // SAFETY: ru is a valid, writable rusage for the call.
+    let rc =
+        unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut ru) };
+    assert_eq!(rc, 0, "getrusage failed");
     ru.ru_minflt
 }
 
 // The pages a small job touches: 5% of them, in a scattered
-// order. Knuth's multiplicative hash visits every page once
-// when the page count is a power of two.
+// order.
 fn touched(npages: usize) -> Vec<usize> {
-    (0..npages / 20)
-        .map(|t| (t * 2_654_435_761) % npages)
-        .collect()
+    (0..npages / 20).map(|t| (t * KNUTH) % npages).collect()
 }
 
 // Read one byte from each touched page, as a guest would.
 fn run_guest(mem: &[u8], pages: &[usize]) -> u64 {
-    pages.iter().map(|&p| mem[p * PAGE] as u64).sum()
+    pages.iter().map(|&p| u64::from(mem[p * PAGE])).sum()
 }
 
 // One line of results: when the guest could start, when it
@@ -67,11 +74,12 @@ fn main() -> std::io::Result<()> {
     let pages = touched(npages);
     let path = std::env::temp_dir().join("ch05-vm.mem");
 
-    // 1. The "snapshot": every page starts with its number.
+    // 1. The "snapshot": every page starts with the low byte
+    //    of its number.
     let mut f = File::create(&path)?;
     let mut page = vec![0u8; PAGE];
     for p in 0..npages {
-        page[0] = p as u8;
+        page[0] = p as u8; // keeps the low 8 bits on purpose
         f.write_all(&page)?;
     }
     f.sync_all()?;
@@ -92,6 +100,9 @@ fn main() -> std::io::Result<()> {
     let t = Instant::now();
     let f0 = minor_faults();
     let file = File::open(&path)?;
+    // SAFETY: mmap gets a null hint, the file's length and an
+    // open descriptor. The slice covers exactly the mapping,
+    // and nothing uses it after the munmap at the end.
     let mem = unsafe {
         let p = libc::mmap(
             std::ptr::null_mut(),
@@ -102,7 +113,7 @@ fn main() -> std::io::Result<()> {
             0,
         );
         assert_ne!(p, libc::MAP_FAILED, "mmap failed");
-        std::slice::from_raw_parts_mut(p as *mut u8, len)
+        std::slice::from_raw_parts_mut(p.cast::<u8>(), len)
     };
     let ready = ms(t);
     let sum_l = run_guest(mem, &pages);
@@ -118,7 +129,11 @@ fn main() -> std::io::Result<()> {
         "  in memory {in_mem:#04x}, in the file {on_disk:#04x}"
     );
 
-    unsafe { libc::munmap(mem.as_mut_ptr() as *mut _, len) };
+    // SAFETY: mem is the whole mapping made above, and it is
+    // not used after this call.
+    let rc =
+        unsafe { libc::munmap(mem.as_mut_ptr().cast(), len) };
+    assert_eq!(rc, 0, "munmap failed");
     fs::remove_file(&path)?;
     Ok(())
 }

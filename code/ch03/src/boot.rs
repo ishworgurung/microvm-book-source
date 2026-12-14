@@ -29,18 +29,25 @@ pub fn ctx<E: std::fmt::Display>(
     move |e| format!("{what}: {e}")
 }
 
-/// Copy the kernel's ELF segments into guest memory. Returns
-/// the PVH entry point, the ELF header's own (64-bit) entry
-/// point, and the end of the loaded image.
+/// Copy the kernel's ELF segments into guest memory. The
+/// kernel must be an uncompressed `vmlinux`, which is an ELF
+/// file. A bzImage such as /boot/vmlinuz is not ELF, so
+/// `Elf::load` rejects it. Returns the PVH entry point, the
+/// ELF header's own (64-bit) entry point, and the end of the
+/// loaded image.
 pub fn load_kernel(
     mem: &GuestMemoryMmap,
     path: &str,
 ) -> Result<(u64, u64, u64), String> {
+    // Open the vmlinux file named by --kernel.
     let mut file =
         std::fs::File::open(path).map_err(ctx("kernel"))?;
+    // The kernel must not be loaded below 1 MiB.
     let himem = Some(GuestAddress(layout::HIMEM_START));
+    // Copy each ELF segment to the guest-physical address it names.
     let k = Elf::load(mem, None, &mut file, himem)
-        .map_err(ctx("ELF load"))?;
+        .map_err(ctx("ELF load (need vmlinux, not vmlinuz)"))?;
+    // rvmm boots only through PVH, so it needs the PVH note.
     match k.pvh_boot_cap {
         PvhBootCapability::PvhEntryPresent(entry) => {
             // linux-loader reports the ELF entry point as
@@ -48,6 +55,7 @@ pub fn load_kernel(
             let elf_entry = k.kernel_load.0;
             Ok((entry.0, elf_entry, k.kernel_end))
         }
+        // No PVH note: rvmm cannot boot this kernel.
         _ => {
             Err("kernel has no PVH note: need CONFIG_PVH=y"
                 .into())
@@ -63,10 +71,13 @@ pub fn load_initrd(
 ) -> Result<(u64, u64), String> {
     let data = std::fs::read(path).map_err(ctx("initrd"))?;
     let size = data.len() as u64;
+    // Start the initrd `size` bytes below the end of low RAM.
     let addr = low_ram_end
         .checked_sub(size)
         .ok_or("initrd does not fit in RAM")?
-        & !0xfff; // round down to a 4 KiB page
+        // !0x0fff has every bit set except the low 12. The & clears those
+        // 12 bits, which rounds addr down to a multiple of 4,096 (4 KiB).
+        & !0x0fff;
     mem.write_slice(&data, GuestAddress(addr))
         .map_err(ctx("initrd"))?;
     Ok((addr, size))
@@ -96,11 +107,13 @@ pub fn write_start_info(
     initrd: Option<(u64, u64)>,
 ) -> Result<(), String> {
     let mut info = hvm_start_info {
+        // 0x336ec578: "xEn3" with the 0x80 bit of the "E" set.
         magic: XEN_HVM_START_MAGIC,
         version: 1, // version 1 has the memory-map fields
+        // Guest-physical addresses of the command line and the map.
         cmdline_paddr: layout::CMDLINE,
         memmap_paddr: layout::MEMMAP,
-        ..Default::default()
+        ..Default::default() // every other field is 0
     };
     // The memory map: low memory up to the EBDA, RAM from
     // 1 MiB to the end of low RAM, then any high RAM.
@@ -110,11 +123,14 @@ pub fn write_start_info(
         type_: E820_RAM,
         reserved: 0,
     };
+    // Low RAM starts at address 0, so its size is also its end.
     let low_end = regions[0].1;
+    // RAM below the EBDA, then RAM from 1 MiB to the end of low RAM.
     let mut map = vec![
         ram(0, layout::EBDA_START),
         ram(layout::HIMEM_START, low_end - layout::HIMEM_START),
     ];
+    // One more entry for high RAM, if the guest has more than 3 GiB.
     for &(addr, size) in &regions[1..] {
         map.push(ram(addr, size));
     }
@@ -129,6 +145,7 @@ pub fn write_start_info(
     }
 
     let at = GuestAddress(layout::START_INFO);
+    // hvm_start_info itself goes at `at`, layout::START_INFO.
     let mut params = BootParams::new(&info, at);
     // Some(addr) puts an entry AT addr; None appends it after
     // the previous one. Passing the address every time would
@@ -141,6 +158,7 @@ pub fn write_start_info(
         let at = GuestAddress(layout::MODLIST);
         params.set_modules(&[module], at);
     }
+    // Write hvm_start_info, the map and the module list to guest memory.
     PvhBootConfigurator::write_bootparams(&params, mem)
         .map_err(ctx("PVH start info"))
 }
@@ -158,7 +176,7 @@ pub fn gdt_entry(flags: u16, base: u32, limit: u32) -> u64 {
 }
 
 /// The same descriptor unpacked into the fields KVM wants.
-fn segment(entry: u64, selector: u16) -> kvm_segment {
+pub fn segment(entry: u64, selector: u16) -> kvm_segment {
     let bit = |n: u32| ((entry >> n) & 1) as u8;
     let g = bit(55);
     let raw = ((entry >> 32) & 0xf_0000) | (entry & 0xffff);
@@ -237,7 +255,7 @@ pub fn fpu() -> kvm_fpu {
 pub fn fix_cpuid(cpuid: &mut CpuId) {
     for e in cpuid.as_mut_slice() {
         match e.function {
-            // EBX bits 31..24: APIC ID. 23..16: CPU count.
+            // EBX bits 31..24: APIC ID. 23..16: logical-processor IDs.
             0x1 => e.ebx = (e.ebx & 0xffff) | (1 << 16),
             // The x2APIC ID, in the topology leaves.
             0xb | 0x1f => e.edx = 0,

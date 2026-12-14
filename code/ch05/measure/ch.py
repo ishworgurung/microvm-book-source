@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """ch.py -- drive a real Cloud Hypervisor through its REST API.
 
-The guest is the same as fc.py's: the host's kernel, the shared /init,
+The guest is the same as fc.py's: the book's kernel, the shared /init,
 steered by the command line.
 
   uv run ch.py boot       boot timeline (5 runs), the guest's view of a PCI machine
@@ -29,12 +29,12 @@ from typing import Any, cast
 
 from vmlab import GUEST, VENDOR, Vmm, api, median, rss_kib, threads, wait_for_path
 
-CH_VER = "v54.0"
+CH_VER = "v55.0"
 CH = os.path.join(VENDOR, "cloud-hypervisor")
 KERNEL = os.path.join(GUEST, "vmlinux")
 INITRD = os.path.join(GUEST, "initramfs.cpio")
 DISK = os.path.join(GUEST, "data.ext4")
-# v54 refuses a disk without image_type ("Image type required for disk").
+# v54 and later refuse a disk without image_type ("Image type required for disk").
 # Background, not verified as Cloud Hypervisor's stated reason: probing the
 # format of a guest-writable raw image lets a guest that writes a qcow2 header
 # choose a backing file on the host (QEMU's CVE-2008-2004 was this class).
@@ -403,7 +403,7 @@ def main():
             sys.exit(f"missing {p}: run `make` first")
     which = sys.argv[1:] or ["all"]
     names = list(DEMOS) if which == ["all"] else which
-    print(f"Cloud Hypervisor {CH_VER}, kernel {os.uname().release}, work dir $WORK={WORK}")
+    print(f"Cloud Hypervisor {CH_VER}, host kernel {os.uname().release}, work dir $WORK={WORK}")
     try:
         for n in names:
             DEMOS[n]()

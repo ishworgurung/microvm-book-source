@@ -126,6 +126,8 @@ fn serve<W: Wire>(
         let ev = EpollEvent::new(set, data);
         ep.ctl(ControlOperation::Add, fd, ev)
     };
+    // Register the three fds once. Each carries a number (EV_*)
+    // that epoll hands back when that fd is ready.
     add(kicks[RX].as_raw_fd(), EventSet::IN, EV_RX_KICK)?;
     add(kicks[TX].as_raw_fd(), EventSet::IN, EV_TX_KICK)?;
     // Edge-triggered: one event when frames start to arrive.
@@ -133,6 +135,8 @@ fn serve<W: Wire>(
     add(tap_fd, EventSet::IN | EventSet::EDGE_TRIGGERED, EV_TAP)?;
     let mut events = vec![EpollEvent::default(); 4];
     loop {
+        // Sleep until at least one fd is ready (-1: no timeout).
+        // n is how many entries of `events` epoll filled in.
         let n = match ep.wait(-1, &mut events) {
             Ok(n) => n,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {
@@ -140,11 +144,17 @@ fn serve<W: Wire>(
             }
             Err(e) => return Err(e),
         };
+        // Set when a queue's used ring changed and the driver
+        // asked to be interrupted for it.
         let mut notify = false;
         for ev in &events[..n] {
             match ev.data() {
+                // The driver put frames on the transmitq.
                 EV_TX_KICK => {
+                    // Reset the eventfd's counter so that the next
+                    // kick wakes epoll again.
                     let _ = kicks[TX].read();
+                    // Copy each frame from guest memory to the tap.
                     notify |= dev.transmit(mem);
                 }
                 // New rx buffers: a frame may have been waiting.
@@ -152,9 +162,11 @@ fn serve<W: Wire>(
                     let _ = kicks[RX].read();
                     notify |= dev.receive(mem);
                 }
+                // EV_TAP: frames arrived; move them into rx buffers.
                 _ => notify |= dev.receive(mem),
             }
         }
+        // One interrupt for everything done in this round.
         if notify {
             irq.signal_used();
         }

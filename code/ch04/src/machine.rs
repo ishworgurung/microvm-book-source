@@ -239,6 +239,9 @@ pub fn build(cfg: &Config) -> Result<Machine, String> {
     )
     .map_err(|e| e.to_string())?;
     boot::write_pvh_params(&mem, &regions, initrd)?;
+    // An MP table, so that the guest uses the I/O APIC
+    // (src/mptable.rs).
+    crate::mptable::write(&mem)?;
     let t_loaded = Instant::now();
 
     // ---- 4. The vCPU.

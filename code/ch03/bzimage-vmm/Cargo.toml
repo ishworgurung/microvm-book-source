@@ -1,0 +1,19 @@
+[package]
+name = "bzimage-vmm"
+version = "0.1.0"
+edition = "2021"
+description = "Chapter 3: boot a bzImage through the 64-bit entry point"
+publish = false
+
+# The same exact versions as rvmm (../Cargo.toml). This program
+# also uses rvmm's layout.rs and boot.rs, through #[path].
+[dependencies]
+kvm-ioctls = "=0.25.1"
+kvm-bindings = { version = "=0.14.2", features = ["fam-wrappers"] }
+vm-memory = { version = "=0.18.0", features = ["backend-mmap"] }
+linux-loader = { version = "=0.14.0", features = ["elf", "bzimage"] }
+vm-superio = "=0.8.2"
+vmm-sys-util = "=0.15.0"
+
+[profile.release]
+opt-level = 3

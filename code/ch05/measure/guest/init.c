@@ -18,10 +18,8 @@
  * Firecracker on x86 stops when the guest resets through the i8042 (reboot=k);
  * Cloud Hypervisor stops on an ACPI power-off but *restarts* the VM on reboot.
  *
- * A distribution kernel builds virtio-mmio, virtio-net and vsock as modules,
- * so /init loads the ones the build script copied into /lib/modules (in the
- * order of /lib/modules/order) with finit_module(MODULE_INIT_COMPRESSED_FILE):
- * the kernel decompresses the .ko.zst itself (CONFIG_MODULE_DECOMPRESS).
+ * The guest kernel is the book's own build (code/kernel), with every driver
+ * built in, so /init loads no modules.
  */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
@@ -49,9 +47,6 @@
 #include <time.h>
 #include <unistd.h>
 
-#ifndef MODULE_INIT_COMPRESSED_FILE
-#define MODULE_INIT_COMPRESSED_FILE 4
-#endif
 
 static double uptime(void) {
   struct timespec ts;
@@ -92,51 +87,6 @@ static void show(const char *label, const char *path, const char *prefix) {
       if (prefix)
         break;
     }
-}
-
-/* modprobe's job, done by hand: a `module.param=value` on the kernel command
- * line is *not* applied by the kernel to a module loaded later with
- * finit_module(); the loader must pass it. virtio-mmio devices declared as
- * `virtio_mmio.device=4K@0xd0000000:5` depend on this. */
-static void module_params(const char *file, char *out, size_t len) {
-  char name[64], cmd[4096];
-  size_t n = strcspn(file, ".");
-  snprintf(name, sizeof name, "%.*s", (int)n, file);
-  for (char *c = name; *c; c++)
-    if (*c == '-')
-      *c = '_';
-  out[0] = 0;
-  if (slurp("/proc/cmdline", cmd, sizeof cmd) < 0)
-    return;
-  size_t nl = strlen(name), used = 0;
-  for (char *save = NULL, *tok = strtok_r(cmd, " ", &save); tok;
-       tok = strtok_r(NULL, " ", &save))
-    if (!strncmp(tok, name, nl) && tok[nl] == '.')
-      used += snprintf(out + used, used < len ? len - used : 0, "%s%s",
-                       used ? " " : "", tok + nl + 1);
-}
-
-static void load_modules(void) {
-  char order[4096], path[256], params[512];
-  if (slurp("/lib/modules/order", order, sizeof order) < 0)
-    return;
-  for (char *save = NULL, *m = strtok_r(order, "\n", &save); m;
-       m = strtok_r(NULL, "\n", &save)) {
-    snprintf(path, sizeof path, "/lib/modules/%s", m);
-    module_params(m, params, sizeof params);
-    if (params[0])
-      printf("[init] module %s params \"%s\"\n", m, params);
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
-    long rc = fd < 0 ? -1
-                     : syscall(SYS_finit_module, fd, params,
-                               strstr(m, ".ko.") ? MODULE_INIT_COMPRESSED_FILE
-                                                 : 0);
-    if (rc < 0 && errno != EEXIST)
-      printf("[init] module %s: %s\n", m, strerror(errno));
-    if (fd >= 0)
-      close(fd);
-  }
-  printf("[init] modules loaded at %.3f s\n", uptime());
 }
 
 /* ---- tasks ------------------------------------------------------------- */
@@ -188,31 +138,6 @@ static void task_devices(void) {
   printf("  pci        %d device(s)\n", npci);
 }
 
-static void list_dir(const char *path) {
-  DIR *d = opendir(path);
-  struct dirent *e;
-  if (!d) {
-    printf("  blk        no %s: %s\n", path, strerror(errno));
-    return;
-  }
-  printf("  blk        %s:\n", path);
-  while ((e = readdir(d)))
-    if (e->d_name[0] != '.') {
-      // No need to traverse `/proc` and `/sys` directories as they are virtual
-      // filesystems
-      if (strcmp(e->d_name, "proc") == 0 || strcmp(e->d_name, "sys") == 0) {
-        continue;
-      }
-      printf("  blk          %s\n", e->d_name);
-      if (e->d_type == DT_DIR) {
-        char sub[256];
-        snprintf(sub, sizeof sub, "%s/%s", path, e->d_name);
-        list_dir(sub);
-      }
-    }
-  closedir(d);
-}
-
 /* Read the first sector of the virtio block device, then mount it and read a
  * file the build put there, and write one back (the host checks it later). */
 static void task_blk(void) {
@@ -228,8 +153,6 @@ static void task_blk(void) {
     printf("  blk        mount: %s\n", strerror(errno));
     return;
   }
-  // List the dirs and files recursively in /
-  // list_dir("/");
 
   if (slurp("/mnt/hello.txt", buf, sizeof buf) == 0)
     printf("  blk        /dev/vda:/hello.txt = \"%s\"\n", buf);
@@ -474,7 +397,7 @@ static void task_kbd(void) {
     }
   }
   close(fd);
-  /* A sniffer module logs with pr_info, below this kernel's
+  /* The keyboard driver logs with pr_info, below this kernel's
    * console level, so fetch its lines from the log buffer as dmesg does. */
   static char log[1 << 17];
   int len = klogctl(3 /* SYSLOG_ACTION_READ_ALL */, log, sizeof log - 1);
@@ -771,7 +694,6 @@ int main(void) {
   }
   setvbuf(stdout, NULL, _IOLBF, 0);
   printf("INIT-START at %.3f s (kernel boot time before PID 1)\n", t0);
-  load_modules();
 
   const char *mode = getenv("labmode");
   char modes[256];

@@ -99,13 +99,17 @@ impl VirtioDevice for Block {
             read_only: self.read_only,
         };
         thread::Builder::new()
+            // The name shows in `ps -T` and in debuggers.
             .name("virtio-blk".into())
             .spawn(move || loop {
                 // Sleep until the guest kicks. Several kicks
                 // while we were busy add up to one wake-up.
                 if kick.read().is_err() {
+                    // A failed read is an error, so stop serving the disk.
                     return;
                 }
+                // Serve every request, then raise one interrupt for
+                // all of them, through the irqfd, if the driver wants one.
                 if disk.process_queue(&mem, &mut q) {
                     irq.signal_used();
                 }
@@ -123,28 +127,43 @@ pub struct Disk {
 
 impl Disk {
     /// Serve every request the driver has made available.
-    /// Returns true if any went into the used ring, in which
-    /// case the caller should interrupt the guest.
+    /// Returns true if the caller should interrupt the guest.
     pub fn process_queue(
         &mut self,
         mem: &GuestMemoryMmap,
         q: &mut Queue,
     ) -> bool {
+        // Did we put at least one chain in the used ring?
         let mut used = false;
+        // Take the next chain from the available ring, until the
+        // ring holds no more (None).
         while let Some(chain) = q.pop_descriptor_chain(mem) {
+            // The head's index names the chain in the used ring.
             let head = chain.head_index();
+            // Copy the descriptors out of guest memory once, so the
+            // guest cannot change them between two checks.
             let descs: Vec<_> = chain.collect();
+            // Check the chain and carry out the request. `status` is
+            // 0 (OK), 1 (IOERR) or 2 (UNSUPP).
             let (status, len) = self.request(mem, &descs);
-            // The status byte is always the last descriptor.
-            if let Some(last) = descs.last() {
-                let _ = mem.write_obj(status, last.addr());
+            // `len` counts the data bytes the device wrote into
+            // the guest's buffers.
+            let mut len = len;
+            // The status byte goes into the last descriptor, but only
+            // if the driver made it writable. A chain without one gets
+            // no status, and `len` then counts no status byte.
+            let last = descs.last().filter(|d| d.is_write_only());
+            if let Some(st) = last {
+                if mem.write_obj(status, st.addr()).is_ok() {
+                    len += 1;
+                }
             }
-            // `len` counts the bytes the device wrote into
-            // the guest's buffers, status byte included.
-            if q.add_used(mem, head, len + 1).is_ok() {
+            if q.add_used(mem, head, len).is_ok() {
                 used = true;
             }
         }
+        // Interrupt only if something was used and the driver has
+        // not asked for no interrupts (the "no interrupt" flag).
         used && q.needs_notification(mem).unwrap_or(true)
     }
 
@@ -204,16 +223,24 @@ impl Disk {
         sector: u64,
         data: &[Descriptor],
     ) -> (u8, u32) {
+        // Bytes the guest asked for, over all data buffers.
         let total: u64 =
             data.iter().map(|d| d.len() as u64).sum();
+        // Refuse the whole request if a data buffer lacks the
+        // WRITE flag or the bytes reach past the end of the disk.
         if data.iter().any(|d| !d.is_write_only())
             || !self.in_range(sector, total)
         {
             return (S_IOERR, 0);
         }
+        // The byte offset in the file, sector × 512.
         let mut pos = sector * SECTOR;
+        // Data bytes copied into the guest so far.
         let mut done = 0u32;
         for d in data {
+            // Read the bytes from the file at `pos` (a pread), then
+            // copy them into the guest's buffer. write_slice refuses
+            // an address outside guest memory.
             let mut buf = vec![0u8; d.len() as usize];
             if self.file.read_exact_at(&mut buf, pos).is_err()
                 || mem.write_slice(&buf, d.addr()).is_err()

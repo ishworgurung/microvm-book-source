@@ -65,6 +65,8 @@ pub const VIRTIO_F_VERSION_1: u64 = 1 << 32;
 
 /// InterruptStatus bit 0: "I have put buffers in a used ring".
 pub const INT_USED_RING: u32 = 1;
+/// InterruptStatus bit 1: "my configuration space changed".
+pub const INT_CONFIG: u32 = 2;
 
 /// How a device tells the guest that it has used buffers.
 ///
@@ -84,11 +86,19 @@ impl Interrupt {
         self.status.fetch_or(INT_USED_RING, Ordering::AcqRel);
         let _ = self.irqfd.write(1);
     }
+
+    /// The same for a change of the configuration space, such
+    /// as a new balloon target: set bit 1, then raise the line.
+    pub fn signal_config(&self) {
+        self.status.fetch_or(INT_CONFIG, Ordering::AcqRel);
+        let _ = self.irqfd.write(1);
+    }
 }
 
 /// What a device needs to provide on top of the transport.
 pub trait VirtioDevice: Send {
-    /// 1 for a network card, 2 for a block device (spec 5).
+    /// 1 for a network card, 2 for a block device, 4 for an entropy
+    /// device (spec 5).
     fn device_type(&self) -> u32;
     /// The feature bits the device offers, VERSION_1 included.
     fn features(&self) -> u64;
@@ -96,6 +106,9 @@ pub trait VirtioDevice: Send {
     fn queue_max_sizes(&self) -> &[u16];
     /// Read from the device-specific configuration space.
     fn read_config(&self, offset: u64, data: &mut [u8]);
+    /// Write to it. Only the balloon has a field that the
+    /// driver writes (`actual`); other devices ignore writes.
+    fn write_config(&mut self, _offset: u64, _data: &[u8]) {}
     /// The driver set DRIVER_OK: take the queues and start
     /// serving them. `kicks[i]` is signalled when the driver
     /// notifies queue `i`.
@@ -201,7 +214,9 @@ impl MmioTransport {
                 self.irq.status.load(Ordering::Acquire)
             }
             STATUS => self.status,
-            CONFIG_GENERATION => 0, // the config never changes
+            // Only the balloon's config changes, one 32-bit field
+            // at a time, so a constant generation is enough.
+            CONFIG_GENERATION => 0,
             _ => 0,
         };
         let b = v.to_le_bytes();
@@ -211,6 +226,10 @@ impl MmioTransport {
 
     /// A guest write of `data` at `offset`.
     pub fn write(&mut self, offset: u64, data: &[u8]) {
+        if offset >= CONFIG {
+            self.device.write_config(offset - CONFIG, data);
+            return;
+        }
         let mut b = [0u8; 4];
         let n = data.len().min(4);
         b[..n].copy_from_slice(&data[..n]);
@@ -277,24 +296,34 @@ impl MmioTransport {
         self.driver_features = (self.driver_features & !mask) | v;
     }
 
+    // Called when the driver writes v to the Status register (0x070).
     fn set_status(&mut self, v: u32) {
+        // Writing 0 asks for a reset. reset() clears the features, the
+        // virtqueues and Status, but does nothing once the device runs.
         if v == 0 {
             self.reset();
             return;
         }
         let mut v = v;
+        // The driver writes the whole register each time (3, then 11,
+        // then 15), so keep only the bits that were 0 before this write.
+        let new = v & !self.status;
         // FEATURES_OK: the device checks the driver's choice.
         // Clearing the bit again tells the driver "refused".
-        let new = v & !self.status;
         if new & FEATURES_OK != 0 {
+            // The feature bits this device offered to the driver.
             let offered = self.device.features();
+            // Accept only if the driver chose no bit outside `offered`
+            // and chose VERSION_1 (the modern virtio interface).
             let ok = self.driver_features & !offered == 0
                 && self.driver_features & VIRTIO_F_VERSION_1 != 0;
             if !ok {
                 v &= !FEATURES_OK;
             }
         }
+        // Store the value. The driver reads it back to see the answer.
         self.status = v;
+        // DRIVER_OK: the driver is ready, so start the device, once.
         if new & DRIVER_OK != 0 && !self.active {
             self.activate();
         }
@@ -348,6 +377,12 @@ impl MmioTransport {
 
     pub fn status(&self) -> u32 {
         self.status
+    }
+
+    /// The device's interrupt, for a configuration change that
+    /// the run loop makes (a new balloon target).
+    pub fn irq(&self) -> Arc<Interrupt> {
+        self.irq.clone()
     }
 
     pub fn driver_features(&self) -> u64 {

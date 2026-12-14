@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use ch04::blk::{self, Disk};
 use ch04::net::{NetQueues, Wire, HDR_LEN};
+use ch04::rng;
 use ch04::virtio::*;
 use virtio_bindings::bindings::virtio_ring::{
     VRING_DESC_F_NEXT, VRING_DESC_F_WRITE,
@@ -242,6 +243,46 @@ fn net_transmit_and_receive() {
     // The device set num_buffers (bytes 10-11) to 1.
     assert_eq!(&got[10..12], &[1, 0]);
     assert_eq!(&got[12..], &inc[12..]);
+}
+
+// ---- virtio-rng ------------------------------------------------
+
+#[test]
+fn rng_fills_write_only_buffers() {
+    let mem = memory();
+    let mq = MockSplitQueue::new(&mem, 16);
+    let mut q: Queue = mq.create_queue().unwrap();
+    let stats = rng::Stats::default();
+
+    // Request 1: one 64-byte buffer, as Linux's driver sends.
+    // Request 2: a buffer the device may only read, then 16
+    // bytes it may write. It must skip the first one.
+    mem.write_slice(&[0x55; 32], GuestAddress(0x9000)).unwrap();
+    mq.add_desc_chains(
+        &[
+            desc(0x8000, 64, WRITE, 0),
+            desc(0x9000, 32, NEXT, 2),
+            desc(0xa000, 16, WRITE, 0),
+        ],
+        0,
+    )
+    .unwrap();
+
+    // A stand-in for /dev/urandom: every byte is 0xcd.
+    let mut source = io::repeat(0xcd);
+    assert!(rng::fill_queue(&mem, &mut q, &mut source, &stats));
+    assert_eq!(used(&mq, 0), (0, 64));
+    assert_eq!(used(&mq, 1), (1, 16));
+    let mut got = [0u8; 64];
+    mem.read_slice(&mut got, GuestAddress(0x8000)).unwrap();
+    assert_eq!(got, [0xcd; 64]);
+    let mut ro = [0u8; 32];
+    mem.read_slice(&mut ro, GuestAddress(0x9000)).unwrap();
+    assert_eq!(ro, [0x55; 32]);
+    let n = |a: &std::sync::atomic::AtomicU64| {
+        a.load(std::sync::atomic::Ordering::Relaxed)
+    };
+    assert_eq!((n(&stats.requests), n(&stats.bytes)), (2, 80));
 }
 
 // ---- the transport ---------------------------------------------

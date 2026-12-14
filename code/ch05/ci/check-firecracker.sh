@@ -9,10 +9,10 @@ R=vendor/release-$V-x86_64
 FC=$R/firecracker-$V-x86_64
 tmp=$(mktemp -d)
 
-echo "== guest: static tick /init, runner kernel as a bzImage"
+echo "== guest: static tick /init, the book's kernel as a bzImage"
 cc -static -O2 -o "$tmp/init" ci/tick.c
 (cd "$tmp" && echo init | cpio -o -H newc --quiet > initrd.cpio)
-sudo cat "/boot/vmlinuz-$(uname -r)" > "$tmp/bzImage"
+cp ../kernel/bzImage "$tmp/bzImage"
 file "$tmp/bzImage"
 
 echo "== boot, snapshot and restore with $V"
@@ -22,8 +22,10 @@ grep -q "^tick" "$tmp/run.log"
 
 if [ -n "${FC_OLD:-}" ]; then
 	echo "== snapshot with $FC_OLD, restore with $V"
+	# Snapshot with the old release, restore with the new one.
+	FC_NEW=$FC
 	KERNEL=$tmp/bzImage INITRD=$tmp/initrd.cpio FC=$FC_OLD \
-		FC_RESTORE=$FC ./fc-snapshot.sh | tee "$tmp/cross.log"
+		FC_RESTORE=$FC_NEW ./fc-snapshot.sh | tee "$tmp/cross.log"
 	grep -q "^tick" "$tmp/cross.log"
 fi
 

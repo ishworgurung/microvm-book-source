@@ -100,11 +100,13 @@ static size_t PAGE;
 
 /* Abort with a readable message if a call returns a negative value.  #expr
  * turns the expression's source text into the message. */
-#define CHECK(expr)                                                                                                                                                                                    \
-  if ((expr) < 0) {                                                                                                                                                                                    \
-    perror(#expr);                                                                                                                                                                                     \
-    exit(1);                                                                                                                                                                                           \
+/* clang-format off */
+#define CHECK(expr)          \
+  if ((expr) < 0) {          \
+    perror(#expr);           \
+    exit(1);                 \
   }
+/* clang-format on */
 
 /* Monotonic clock in milliseconds. */
 static double now_ms(void) {
@@ -330,7 +332,9 @@ static uint64_t guest_touch(const uint8_t *mem, size_t npages, size_t touches) {
     /* This asm statement has no instruction.  Its only job is the "memory" clobber: the
      * compiler must assume that memory changed here, so it cannot move loads or stores across
      * the line.  It is a compiler barrier.  It does not stop the CPU from reordering. */
+    /* clang-format off */
     asm volatile("" ::: "memory"); /* prevent compiler reordering */
+    /* clang-format on */
 
     /* first touch => fault */
     sum += *(const volatile uint64_t *)(mem + idx * PAGE);
@@ -641,7 +645,9 @@ static void part_b(void) {
       p[7 * PAGE] = 1;               /* page 7                  -> fault, dirty */
       p[7 * PAGE + 100] = 2;         /* page 7 again            -> NO fault     */
       /* The same compiler barrier. */
+      /* clang-format off */
       asm volatile("" ::: "memory"); /* prevent compiler reordering */
+      /* clang-format on */
       /* The asm barrier orders the read after everything before it, and
        * volatile makes the compiler treat it as a side effect that must happen.
        * No reordering, no elision. */
